@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { Task, User } from "@prisma/client";
+import { Prisma, Task, TaskMetadataKey, User } from "@prisma/client";
 
 // ============ USER REPOSITORY ============
 
@@ -47,6 +47,12 @@ export async function upsertTask(data: {
     project_number: number;
     project_title?: string | null;
     story_points?: number | null;
+    parent_github_issue_id?: string | null;
+    parent_github_issue_number?: number | null;
+    parent_title?: string | null;
+    parent_url?: string | null;
+    parent_repository?: string | null;
+    metadata?: Record<string, unknown> | null;
 }): Promise<Task> {
     return prisma.task.upsert({
         where: {
@@ -68,6 +74,12 @@ export async function upsertTask(data: {
             repository: data.repository,
             project_title: data.project_title,
             story_points: data.story_points,
+            parent_github_issue_id: data.parent_github_issue_id,
+            parent_github_issue_number: data.parent_github_issue_number,
+            parent_title: data.parent_title,
+            parent_url: data.parent_url,
+            parent_repository: data.parent_repository,
+            metadata: data.metadata as Prisma.InputJsonValue | undefined,
         },
         create: {
             github_issue_id: data.github_issue_id,
@@ -81,11 +93,21 @@ export async function upsertTask(data: {
             end_date: data.end_date,
             type: data.type,
             status: data.status,
-            assignee_id: data.assignee_id,
+            // Checked create inputs reject scalar FKs for relations
+            // (Prisma 7): link the assignee via nested connect instead.
+            assignee: data.assignee_id
+                ? { connect: { id: data.assignee_id } }
+                : undefined,
             repository: data.repository,
             project_number: data.project_number,
             project_title: data.project_title,
             story_points: data.story_points,
+            parent_github_issue_id: data.parent_github_issue_id,
+            parent_github_issue_number: data.parent_github_issue_number,
+            parent_title: data.parent_title,
+            parent_url: data.parent_url,
+            parent_repository: data.parent_repository,
+            metadata: data.metadata as Prisma.InputJsonValue | undefined,
         },
     });
 }
@@ -133,6 +155,49 @@ export async function syncTaskHistories(
             })),
         });
     }
+}
+
+// ============ TASK METADATA KEY REPOSITORY (master registry) ============
+
+export interface MetadataKeyUpsert {
+    key: string;
+    source: string;
+    valueType: string;
+    /** How many synced tickets carried this key in this sync. */
+    count: number;
+}
+
+/**
+ * Register every metadata key discovered during a sync into the master
+ * table: new keys are created, known keys get their seen_count bumped and
+ * last_seen_at refreshed (Prisma's @updatedAt). Callers batch one sync's
+ * worth of keys into a single call instead of upserting per ticket.
+ */
+export async function upsertMetadataKeys(entries: MetadataKeyUpsert[]): Promise<void> {
+    for (const entry of entries) {
+        await prisma.taskMetadataKey.upsert({
+            where: { key: entry.key },
+            update: {
+                source: entry.source,
+                value_type: entry.valueType,
+                seen_count: { increment: entry.count },
+            },
+            create: {
+                key: entry.key,
+                label: entry.key,
+                source: entry.source,
+                value_type: entry.valueType,
+                seen_count: entry.count,
+            },
+        });
+    }
+}
+
+/** All registered metadata keys, for the dynamic export picker. */
+export async function getTaskMetadataKeys(): Promise<TaskMetadataKey[]> {
+    return prisma.taskMetadataKey.findMany({
+        orderBy: { key: "asc" },
+    });
 }
 
 export async function getAllTasksWithRelations() {

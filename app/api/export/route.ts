@@ -13,6 +13,19 @@ export async function GET(request: NextRequest) {
         const repositories = searchParams.getAll("repository");
         const project = searchParams.get("project");
 
+        // Optional dynamic metadata columns, appended after all fixed
+        // columns. Accepts repeated `metadata` params (or comma-separated
+        // values); order is preserved, duplicates dropped. No param = the
+        // historic fixed-column export, unchanged.
+        const metadataKeys: string[] = [];
+        for (const raw of searchParams.getAll("metadata")) {
+            for (const key of raw.split(",").map((k) => k.trim()).filter(Boolean)) {
+                if (!metadataKeys.includes(key) && metadataKeys.length < 50) {
+                    metadataKeys.push(key);
+                }
+            }
+        }
+
         const where: Prisma.TaskWhereInput = {};
 
         if (startDateStr || endDateStr) {
@@ -64,13 +77,22 @@ export async function GET(request: NextRequest) {
             "End Date",
             "Closed At",
             "Labels",
-            "URL"
+            "Parent URL",
+            "URL",
+            ...metadataKeys
         ];
 
         const escapeCsv = (str: string | null | undefined) => {
             if (!str) return '""';
             const escaped = String(str).replace(/"/g, '""');
             return `"${escaped}"`;
+        };
+
+        const formatMetadataValue = (value: unknown): string => {
+            if (value === null || value === undefined) return "";
+            if (Array.isArray(value)) return value.map((v) => String(v)).join(", ");
+            if (typeof value === "object") return JSON.stringify(value);
+            return String(value);
         };
 
         const rows = tasks.map(t => {
@@ -98,7 +120,14 @@ export async function GET(request: NextRequest) {
                 escapeCsv(t.end_date?.toISOString()),
                 escapeCsv(t.closed_at?.toISOString()),
                 escapeCsv(t.labels.map(l => l.name).join(", ")),
+                escapeCsv(t.parent_url),
                 escapeCsv(t.url),
+                ...metadataKeys.map((key) => {
+                    const metadata = (t.metadata && typeof t.metadata === "object" && !Array.isArray(t.metadata))
+                        ? (t.metadata as Record<string, unknown>)
+                        : null;
+                    return escapeCsv(formatMetadataValue(metadata?.[key]));
+                }),
             ];
         });
 

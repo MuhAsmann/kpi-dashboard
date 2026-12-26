@@ -75,6 +75,17 @@ npx prisma migrate dev --name init
 npx prisma studio
 ```
 
+> **Database schema sync:** after pulling changes that add migrations, run
+> `npx prisma migrate deploy` (production) or `npx prisma migrate dev`
+> (local) **before** `npm run dev` — the dev script runs `prisma db pull`,
+> which would otherwise rewrite `schema.prisma` from the not-yet-migrated DB.
+> If the DB was originally created without migration history (tables exist
+> but `_prisma_migrations` is empty), baseline it once with
+> `npx prisma migrate resolve --applied <migration-name>` for each existing
+> migration, then `migrate deploy`. When the DB is behind the latest
+> migration, the app shows a dismissible warning modal on load (it never
+> blocks the dashboard).
+
 ### 6. Run the Development Server
 
 ```bash
@@ -84,6 +95,22 @@ npm run dev
 Open [http://localhost:3000](http://localhost:3000) — you'll be redirected to `/dashboard`.
 
 ---
+
+## Features & Task Guide
+
+The full agent/developer guide (every feature, API endpoints, data model, and “I want to … → do this”)
+lives in **[SKILL.md](./SKILL.md)**. Quick map:
+
+| I want to… | How |
+|---|---|
+| Run the app | `"$(pwd)/repotop" --start kpi-dashboard` from the workspace root, or `npm run dev` (after `npx prisma migrate deploy`) |
+| Refresh all data | **Sync GitHub** button, or `POST /api/sync/github-project` (`{"project":9}` for one board) |
+| Sync only recent changes | `POST /api/sync/github-project/filtered` `{"start_date":"2026-12-01","strategy":"probe"}` |
+| Export tickets to CSV | **Export CSV** button (metadata picker), or `GET /api/export?…&metadata=<Key>` — fixed columns include `Parent URL`, chosen metadata keys append at the end |
+| See a ticket's parent / raw fields | `tasks.parent_*` columns / `tasks.metadata` JSONB (set at sync; see SKILL.md) |
+| Map statuses to KPI buckets | Dashboard **Status mapping**, or `/api/status-mapping` |
+| Check/fix DB schema sync | `GET /api/schema-status`; fix with `npx prisma migrate deploy` (the warning modal never blocks) |
+| Add a board / capture a new GitHub field | `lib/projects.ts` (`PROJECTS`) / GraphQL fragments + `extractTaskMetadata` in `lib/github.ts` (auto-registers in export) |
 
 ## Usage
 
@@ -168,6 +195,22 @@ kpi-dashboard/
 ```
 
 ---
+
+## Parent tickets, metadata & dynamic export
+
+- **Parent ticket:** when a ticket is a GitHub sub-issue, its parent
+  (`Issue.parent`: number, title, URL, repository) is stored in dedicated
+  `tasks.parent_*` columns, shown on the ticket card, and exported as the
+  fixed `Parent URL` CSV column.
+- **Metadata:** every sync also saves a flat snapshot of all other field
+  values and issue attributes (labels, all assignees, author, milestone,
+  state, plus every ProjectV2 custom field) into `tasks.metadata` (JSONB).
+- **Master key registry:** each sync upserts every newly discovered
+  metadata key into `task_metadata_keys` (`GET /api/export/metadata-keys`).
+- **Dynamic export columns:** the Export button opens a picker listing
+  those registered keys; chosen keys are appended as CSV columns after all
+  fixed columns (e.g. `GET /api/export?metadata=Priority&metadata=Author`).
+  With no `metadata` param the export is exactly the fixed columns.
 
 ## KPI Metrics Explained
 

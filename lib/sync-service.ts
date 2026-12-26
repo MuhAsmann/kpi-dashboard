@@ -6,9 +6,12 @@ import {
     parseStatusFromFieldValues,
     parseDateFromFieldValues,
     parseNumberFromFieldValues,
+    extractParentTicket,
+    extractTaskMetadata,
     SyncCancelledError,
     type GitHubProjectItem,
     type GitHubProjectItemRef,
+    type TaskMetadataEntry,
 } from "@/lib/github";
 import {
     createSyncLog,
@@ -22,6 +25,8 @@ import {
     upsertTaskLabels,
     syncTaskHistories,
     upsertUser,
+    upsertMetadataKeys,
+    type MetadataKeyUpsert,
 } from "@/lib/repository";
 import { PROJECTS, ProjectConfig } from "@/lib/projects";
 
@@ -60,6 +65,38 @@ const STALE_RUNNING_MS = 30 * 60 * 1000;
 
 /** Minimum gap between progress writes so we don't hammer the DB per item. */
 const PROGRESS_WRITE_MIN_MS = 1000;
+
+/** Fold one ticket's metadata entries into the per-sync batch of master keys. */
+function collectMetadataKeys(
+    into: Map<string, MetadataKeyUpsert>,
+    entries: TaskMetadataEntry[]
+): void {
+    for (const entry of entries) {
+        const existing = into.get(entry.key);
+        if (existing) {
+            existing.count++;
+        } else {
+            into.set(entry.key, {
+                key: entry.key,
+                source: entry.source,
+                valueType: entry.valueType,
+                count: 1,
+            });
+        }
+    }
+}
+
+/** Persist the batch of discovered metadata keys. Best effort: the keys are
+ * also saved on each task's metadata JSONB, so a failed registry write must
+ * never fail the sync itself. */
+async function flushMetadataKeys(keys: Map<string, MetadataKeyUpsert>): Promise<void> {
+    if (keys.size === 0) return;
+    try {
+        await upsertMetadataKeys([...keys.values()]);
+    } catch (error) {
+        console.warn("[Sync] Failed to register metadata keys:", error);
+    }
+}
 
 export interface SyncOptions {
     /**
@@ -133,6 +170,10 @@ async function syncOneProject(
             )
             : new Map<string, string>();
 
+    // Metadata keys discovered on this board, registered into the master
+    // table once after the loop (including keys from skipped items).
+    const discoveredKeys = new Map<string, MetadataKeyUpsert>();
+
     for (const item of projectData.items) {
         if (await isCancelled()) {
             throw new SyncCancelledError();
@@ -153,6 +194,12 @@ async function syncOneProject(
         // Status is whatever the project's Status field says, verbatim — each
         // board defines its own columns, so we don't guess what they mean here.
         const taskStatus = parseStatusFromFieldValues(item.fieldValues);
+
+        // Extract before the skip check below so even skipped tickets
+        // register any metadata keys this sync discovers for the first time.
+        const { metadata, entries: metadataEntries } = extractTaskMetadata(item);
+        collectMetadataKeys(discoveredKeys, metadataEntries);
+        const parent = extractParentTicket(item);
 
         // Skip-if-unchanged: same status already stored means the status
         // histories derived from it are identical too, so the only thing a
@@ -203,6 +250,12 @@ async function syncOneProject(
             project_number: project.number,
             project_title: projectData.title,
             story_points: storyPoints,
+            parent_github_issue_id: parent?.github_issue_id ?? null,
+            parent_github_issue_number: parent?.github_issue_number ?? null,
+            parent_title: parent?.title ?? null,
+            parent_url: parent?.url ?? null,
+            parent_repository: parent?.repository ?? null,
+            metadata,
         });
 
         // Upsert labels
@@ -231,6 +284,8 @@ async function syncOneProject(
             current_stage: `Saving ${project.label}: ${savedOrSkipped} of ${projectData.items.length}${itemsSkipped > 0 ? ` (${itemsSkipped} skipped)` : ""}…`,
         });
     }
+
+    await flushMetadataKeys(discoveredKeys);
 
     // Pin exact numbers for this project before moving on (the throttled
     // reporter may have dropped the final per-item write).
@@ -598,6 +653,7 @@ async function persistProjectItemsFiltered(
     isCancelled: () => Promise<boolean>
 ): Promise<{ itemsSynced: number; itemsTotal: number }> {
     let itemsSynced = 0;
+    const discoveredKeys = new Map<string, MetadataKeyUpsert>();
 
     await reportProgress(
         {
@@ -621,6 +677,10 @@ async function persistProjectItemsFiltered(
         if (!content.id || !content.title) continue;
 
         const taskStatus = parseStatusFromFieldValues(item.fieldValues);
+
+        const { metadata, entries: metadataEntries } = extractTaskMetadata(item);
+        collectMetadataKeys(discoveredKeys, metadataEntries);
+        const parent = extractParentTicket(item);
 
         const assigneeNodes = content.assignees?.nodes || [];
         let assigneeId: string | null = null;
@@ -661,6 +721,12 @@ async function persistProjectItemsFiltered(
             project_number: project.number,
             project_title: projectTitle,
             story_points: storyPoints,
+            parent_github_issue_id: parent?.github_issue_id ?? null,
+            parent_github_issue_number: parent?.github_issue_number ?? null,
+            parent_title: parent?.title ?? null,
+            parent_url: parent?.url ?? null,
+            parent_repository: parent?.repository ?? null,
+            metadata,
         });
 
         const labels = content.labels?.nodes || [];
@@ -696,6 +762,8 @@ async function persistProjectItemsFiltered(
         },
         true
     );
+
+    await flushMetadataKeys(discoveredKeys);
 
     return { itemsSynced, itemsTotal: items.length };
 }

@@ -404,6 +404,23 @@ export default function KPITable({
                                                                             </div>
                                                                         </div>
 
+                                                                        {task.parent_url && (
+                                                                            <a
+                                                                                href={task.parent_url}
+                                                                                target="_blank"
+                                                                                rel="noopener noreferrer"
+                                                                                onClick={(e) => e.stopPropagation()}
+                                                                                className="flex items-center gap-1.5 hover:opacity-70 line-clamp-1"
+                                                                                style={{ fontFamily: "var(--font-mono), monospace", fontSize: "11px", color: "var(--text-muted)" }}
+                                                                                title={task.parent_title ?? undefined}
+                                                                            >
+                                                                                <GitBranch size={11} className="shrink-0" />
+                                                                                <span>
+                                                                                    parent{task.parent_github_issue_number != null ? ` #${task.parent_github_issue_number}` : ""}: {task.parent_title || task.parent_url}
+                                                                                </span>
+                                                                            </a>
+                                                                        )}
+
                                                                         <div
                                                                             className="flex items-center justify-between flex-wrap gap-2"
                                                                             style={{ borderTop: "1.5px dashed var(--dashed)", paddingTop: "9px", fontFamily: "var(--font-mono), monospace", fontSize: "11px", color: "var(--text-muted)" }}

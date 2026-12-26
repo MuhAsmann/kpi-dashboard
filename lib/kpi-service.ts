@@ -51,6 +51,12 @@ export interface UserKPI {
         is_overdue: boolean;
         bug_count: number;
         story_points: number | null;
+        parent_github_issue_id: string | null;
+        parent_github_issue_number: number | null;
+        parent_title: string | null;
+        parent_url: string | null;
+        parent_repository: string | null;
+        metadata: Record<string, unknown> | null;
         labels: { name: string; color: string | null }[];
         histories: {
             old_status: string | null;
@@ -203,6 +209,12 @@ export async function calculateAllUserKPIs(
                             is_overdue: isTaskOverdue(t, done, now),
                             bug_count: issueBugCount,
                             story_points: t.story_points ?? null,
+                            parent_github_issue_id: t.parent_github_issue_id ?? null,
+                            parent_github_issue_number: t.parent_github_issue_number ?? null,
+                            parent_title: t.parent_title ?? null,
+                            parent_url: t.parent_url ?? null,
+                            parent_repository: t.parent_repository ?? null,
+                            metadata: (t.metadata as Record<string, unknown> | null) ?? null,
                             labels: t.labels.map((l) => ({ name: l.name, color: l.color })),
                             histories: t.histories.map((h) => ({
                                 old_status: h.old_status,

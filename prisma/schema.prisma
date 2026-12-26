@@ -36,6 +36,17 @@ model Task {
   start_date          DateTime?
   type                String?       @default("Issue")
   story_points        Float?
+  // Parent ticket (GitHub sub-issues): this ticket's parent issue, if any.
+  // Nullable on PRs and on standalone issues without a parent.
+  parent_github_issue_id     String?
+  parent_github_issue_number Int?
+  parent_title               String?
+  parent_url                 String?
+  parent_repository          String?
+  // Flat snapshot of every other ticket/field value seen at sync time,
+  // keyed by field/attribute name (see lib/github.ts extractTaskMetadata).
+  // Keys are registered in TaskMetadataKey so export can offer them dynamically.
+  metadata            Json?         @db.JsonB
   project_number      Int?
   histories           TaskHistory[]
   labels              TaskLabel[]
@@ -43,6 +54,23 @@ model Task {
 
   @@unique([github_issue_id, project_number])
   @@map("tasks")
+}
+
+/// Master registry of every metadata key ever seen on a synced task
+/// (ProjectV2 field names + issue attributes). Every sync upserts the keys
+/// it discovers here, so the export picker can offer them as optional,
+/// dynamically-appended CSV columns.
+model TaskMetadataKey {
+  id            String   @id @default(cuid())
+  key           String   @unique
+  label         String?
+  source        String   @default("fieldValue")
+  value_type    String?
+  seen_count    Int      @default(0)
+  first_seen_at DateTime @default(now())
+  last_seen_at  DateTime @updatedAt
+
+  @@map("task_metadata_keys")
 }
 
 model TaskLabel {

@@ -27,6 +27,22 @@ export interface GitHubProjectItem {
     repository?: {
       nameWithOwner: string;
     };
+    /** Parent issue when this ticket is a sub-issue (Issue only; PRs have none). */
+    parent?: {
+      id: string;
+      number?: number;
+      title?: string;
+      url?: string;
+      repository?: {
+        nameWithOwner: string;
+      };
+    } | null;
+    author?: {
+      login: string;
+    } | null;
+    milestone?: {
+      title: string;
+    } | null;
     timelineItems?: {
       nodes: Array<{
         __typename: string;
@@ -47,6 +63,18 @@ export interface GitHubProjectItem {
       text?: string;
       date?: string;
       number?: number;
+      /** Iteration field values (e.g. sprint/cycle title). */
+      title?: string;
+      users?: {
+        nodes: Array<{
+          login: string;
+        }>;
+      };
+      labels?: {
+        nodes: Array<{
+          name: string;
+        }>;
+      };
       field?: {
         name: string;
       };
@@ -98,6 +126,18 @@ const PROJECT_ITEM_DETAIL_FIELDS = `
       createdAt
       closedAt
       state
+      parent {
+        id
+        number
+        title
+        url
+        repository {
+          nameWithOwner
+        }
+      }
+      milestone {
+        title
+      }
       assignees(first: 10) {
         nodes {
           login
@@ -113,6 +153,9 @@ const PROJECT_ITEM_DETAIL_FIELDS = `
       }
       repository {
         nameWithOwner
+      }
+      author {
+        login
       }
       timelineItems(first: 20, itemTypes: [PROJECT_V2_ITEM_STATUS_CHANGED_EVENT]) {
         nodes {
@@ -153,6 +196,9 @@ const PROJECT_ITEM_DETAIL_FIELDS = `
       }
       repository {
         nameWithOwner
+      }
+      author {
+        login
       }
       timelineItems(first: 20, itemTypes: [PROJECT_V2_ITEM_STATUS_CHANGED_EVENT]) {
         nodes {
@@ -197,8 +243,72 @@ const PROJECT_ITEM_DETAIL_FIELDS = `
           }
         }
       }
-      ... on ProjectV2ItemFieldNumberValue {
-        number
+              ... on ProjectV2ItemFieldNumberValue {
+                number
+                field {
+                  ... on ProjectV2Field {
+                    name
+                  }
+                }
+              }
+              ... on ProjectV2ItemFieldIterationValue {
+                title
+                field {
+                  ... on ProjectV2IterationField {
+                    name
+                  }
+                }
+              }
+              ... on ProjectV2ItemFieldUserValue {
+                users(first: 10) {
+                  nodes {
+                    login
+                  }
+                }
+                field {
+                  ... on ProjectV2Field {
+                    name
+                  }
+                }
+              }
+              ... on ProjectV2ItemFieldLabelValue {
+                labels(first: 10) {
+                  nodes {
+                    name
+                  }
+                }
+                field {
+                  ... on ProjectV2Field {
+                    name
+                  }
+                }
+              }
+      ... on ProjectV2ItemFieldIterationValue {
+        title
+        field {
+          ... on ProjectV2IterationField {
+            name
+          }
+        }
+      }
+      ... on ProjectV2ItemFieldUserValue {
+        users(first: 10) {
+          nodes {
+            login
+          }
+        }
+        field {
+          ... on ProjectV2Field {
+            name
+          }
+        }
+      }
+      ... on ProjectV2ItemFieldLabelValue {
+        labels(first: 10) {
+          nodes {
+            name
+          }
+        }
         field {
           ... on ProjectV2Field {
             name
@@ -291,6 +401,18 @@ export async function fetchGitHubProjectItems(
                   createdAt
                   closedAt
                   state
+                  parent {
+                    id
+                    number
+                    title
+                    url
+                    repository {
+                      nameWithOwner
+                    }
+                  }
+                  milestone {
+                    title
+                  }
                   assignees(first: 10) {
                     nodes {
                       login
@@ -306,6 +428,9 @@ export async function fetchGitHubProjectItems(
                   }
                   repository {
                     nameWithOwner
+                  }
+                  author {
+                    login
                   }
                   timelineItems(first: 20, itemTypes: [PROJECT_V2_ITEM_STATUS_CHANGED_EVENT]) {
                     nodes {
@@ -346,6 +471,9 @@ export async function fetchGitHubProjectItems(
                   }
                   repository {
                     nameWithOwner
+                  }
+                  author {
+                    login
                   }
                   timelineItems(first: 20, itemTypes: [PROJECT_V2_ITEM_STATUS_CHANGED_EVENT]) {
                     nodes {
@@ -858,6 +986,126 @@ export function parseDateFromFieldValues(
     }
   }
   return null;
+}
+
+/** Parent ticket of a sub-issue, as stored on the task row. */
+export interface ParentTicket {
+  github_issue_id: string;
+  github_issue_number: number | null;
+  title: string | null;
+  url: string | null;
+  repository: string | null;
+}
+
+/** Extract the parent ticket (GitHub sub-issues `parent`), or null when standalone/PR. */
+export function extractParentTicket(item: GitHubProjectItem): ParentTicket | null {
+  const parent = item.content?.parent;
+  if (!parent?.id) return null;
+  return {
+    github_issue_id: parent.id,
+    github_issue_number: parent.number ?? null,
+    title: parent.title ?? null,
+    url: parent.url ?? null,
+    repository: parent.repository?.nameWithOwner ?? null,
+  };
+}
+
+export type TaskMetadataValue = string | number | boolean | string[] | null;
+
+export interface TaskMetadataEntry {
+  key: string;
+  value: TaskMetadataValue;
+  source: "fieldValue" | "issue";
+  valueType: string;
+}
+
+/**
+ * Flatten everything else known about a ticket into one metadata map:
+ * every ProjectV2 field value (keyed by field name, verbatim) plus the
+ * issue-level attributes we don't otherwise model (labels, all assignees,
+ * author, milestone, state). Board-configured field values are applied
+ * after the issue attributes, so on a name collision the field wins.
+ * Unset/empty values are omitted — the map only carries data actually seen.
+ */
+export function extractTaskMetadata(item: GitHubProjectItem): {
+  metadata: Record<string, TaskMetadataValue>;
+  entries: TaskMetadataEntry[];
+} {
+  const entries: TaskMetadataEntry[] = [];
+  const content = item.content;
+
+  if (content) {
+    const labelNames = (content.labels?.nodes ?? []).map((l) => l.name).filter(Boolean);
+    if (labelNames.length > 0) {
+      entries.push({ key: "Labels", value: labelNames, source: "issue", valueType: "list" });
+    }
+    const assigneeLogins = (content.assignees?.nodes ?? []).map((a) => a.login).filter(Boolean);
+    if (assigneeLogins.length > 0) {
+      entries.push({ key: "Assignees", value: assigneeLogins, source: "issue", valueType: "list" });
+    }
+    if (content.author?.login) {
+      entries.push({ key: "Author", value: content.author.login, source: "issue", valueType: "text" });
+    }
+    if (content.milestone?.title) {
+      entries.push({ key: "Milestone", value: content.milestone.title, source: "issue", valueType: "text" });
+    }
+    if (content.state) {
+      entries.push({ key: "State", value: content.state, source: "issue", valueType: "text" });
+    }
+  }
+
+  for (const node of item.fieldValues?.nodes ?? []) {
+    if (!node?.field?.name) continue;
+    const key = node.field.name;
+    let value: TaskMetadataValue = null;
+    let valueType = "text";
+    switch (node.__typename) {
+      case "ProjectV2ItemFieldSingleSelectValue":
+        value = node.name ?? null;
+        valueType = "select";
+        break;
+      case "ProjectV2ItemFieldTextValue":
+        value = node.text ?? null;
+        valueType = "text";
+        break;
+      case "ProjectV2ItemFieldDateValue":
+        value = node.date ?? null;
+        valueType = "date";
+        break;
+      case "ProjectV2ItemFieldNumberValue":
+        value = node.number ?? null;
+        valueType = "number";
+        break;
+      case "ProjectV2ItemFieldIterationValue":
+        value = node.title ?? null;
+        valueType = "iteration";
+        break;
+      case "ProjectV2ItemFieldUserValue": {
+        const logins = (node.users?.nodes ?? []).map((u) => u.login).filter(Boolean);
+        value = logins.length > 0 ? logins : null;
+        valueType = "list";
+        break;
+      }
+      case "ProjectV2ItemFieldLabelValue": {
+        const names = (node.labels?.nodes ?? []).map((l) => l.name).filter(Boolean);
+        value = names.length > 0 ? names : null;
+        valueType = "list";
+        break;
+      }
+      default:
+        continue;
+    }
+    if (value === null || value === "") continue;
+    entries.push({ key, value, source: "fieldValue", valueType });
+  }
+
+  // One entry per key (a board field may shadow an issue attribute of the
+  // same name — the field value already won in the map below, so keep the
+  // last entry per key to match, and keep seen-counts per-ticket accurate).
+  const deduped = [...new Map(entries.map((e) => [e.key, e])).values()];
+  const metadata: Record<string, TaskMetadataValue> = {};
+  for (const entry of deduped) metadata[entry.key] = entry.value;
+  return { metadata, entries: deduped };
 }
 
 /**

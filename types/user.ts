@@ -41,6 +41,12 @@ export interface Task {
   is_overdue: boolean
   bug_count: number
   story_points?: number
+  parent_github_issue_id?: string | null
+  parent_github_issue_number?: number | null
+  parent_title?: string | null
+  parent_url?: string | null
+  parent_repository?: string | null
+  metadata?: Record<string, unknown> | null
   labels: Label[]
   histories: History[]
 }
